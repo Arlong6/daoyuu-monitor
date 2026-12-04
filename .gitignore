@@ -11,3 +11,4 @@ subscriptions.db
 *.json
 !config.json
 !railway.json
+!tests/fixtures/*.html
