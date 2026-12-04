@@ -3,8 +3,13 @@ name: 系統心跳檢查
 on:
   schedule:
     # 避開整點/半點：GitHub 排程在整點高負載時常延遲或被丟棄，改用非整點分鐘
-    - cron: '13 9 * * 1'  # 每週一早上 9 點（UTC+8 = 17:00 UTC 前一天，用 UTC 1:00 = 台灣 9:00）
+    - cron: '13 9 * * 1'  # 每週一 09:13 UTC = 台灣時間週一 17:13（cron 用 UTC）
   workflow_dispatch:
+
+# 所有會 commit 回 repo 的 workflow 共用同一個 group，排隊執行避免互相蓋掉 state
+concurrency:
+  group: repo-state-writer
+  cancel-in-progress: false
 
 jobs:
   heartbeat:
@@ -39,4 +44,10 @@ jobs:
           echo "Last heartbeat: $(TZ='Asia/Taipei' date)" > last_heartbeat.txt
           git add last_heartbeat.txt
           git commit -m "chore: weekly heartbeat [skip ci]"
-          git push
+          for i in 1 2 3 4 5; do
+            if git pull --rebase origin main && git push origin HEAD:main; then exit 0; fi
+            git rebase --abort 2>/dev/null || true
+            echo "pull/push failed (attempt $i), retrying..."
+            sleep $((i * 5))
+          done
+          exit 1
