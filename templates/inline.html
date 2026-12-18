@@ -170,6 +170,14 @@
     return ''
   }
 
+  // 伺服器回傳的名稱/網址可能來自訂閱表單：一律跳脫後才放進 innerHTML，網址只允許 http(s)
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"'`]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;'}[c]))
+  }
+  function safeUrl(u) {
+    return /^https?:\/\//i.test(String(u || '')) ? esc(u) : '#'
+  }
+
   function buildCard(r, i) {
     const has = r.has_availability
     const src = sourceLabel(r.url)
@@ -183,12 +191,12 @@
       <div class="card ${has ? 'has-slot' : ''}" style="animation-delay:${i * 0.05}s">
         <div class="card-top">
           <div>
-            <div class="card-name">${r.name}</div>
+            <div class="card-name">${esc(r.name)}</div>
             <div class="card-source">${src}</div>
           </div>
           <div class="card-right">
             <span class="badge ${has ? 'badge-green' : 'badge-gray'}">${has ? '✦ 有空位' : '無空位'}</span>
-            <a class="card-link" href="${r.url}" target="_blank">前往訂位 ↗</a>
+            <a class="card-link" href="${safeUrl(r.url)}" target="_blank" rel="noopener">前往訂位 ↗</a>
           </div>
         </div>
         ${has ? `<div class="dates-wrap">${chips}${more}</div>` : ''}

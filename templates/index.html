@@ -420,23 +420,31 @@
     return `${d.getMonth()+1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`
   }
 
+  // 伺服器回傳的名稱/網址可能來自訂閱表單：一律跳脫後才放進 innerHTML，網址只允許 http(s)
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"'`]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;'}[c]))
+  }
+  function safeUrl(u) {
+    return /^https?:\/\//i.test(String(u || '')) ? esc(u) : '#'
+  }
+
   function buildCard(r, index) {
     const has = r.has_availability
     const region = regionMap[r.name] || ''
     const detail = has
-      ? `最近可訂：${r.next_date}（共 ${r.total_dates} 天）`
+      ? `最近可訂：${esc(r.next_date)}（共 ${r.total_dates} 天）`
       : '目前無空位'
     const checked = r.last_checked ? `更新 ${formatTime(r.last_checked)}` : '尚未掃描'
 
     return `
-      <div class="card ${has ? 'has-slot' : ''}" data-name="${r.name}" data-region="${region}" style="animation-delay:${index * 0.04}s">
+      <div class="card ${has ? 'has-slot' : ''}" data-name="${esc(r.name)}" data-region="${region}" style="animation-delay:${index * 0.04}s">
         <div class="card-body">
-          <div class="card-name">${r.name}${region ? ` <span style="font-size:0.68rem;font-weight:400;color:var(--muted);margin-left:4px">${region}</span>` : ''}</div>
+          <div class="card-name">${esc(r.name)}${region ? ` <span style="font-size:0.68rem;font-weight:400;color:var(--muted);margin-left:4px">${region}</span>` : ''}</div>
           <div class="card-detail">${detail}</div>
         </div>
         <div class="card-right">
           <span class="badge ${has ? 'badge-green' : 'badge-gray'}">${has ? '✦ 有空位' : '無空位'}</span>
-          <a class="card-link" href="${r.url}" target="_blank">前往訂位 ↗</a>
+          <a class="card-link" href="${safeUrl(r.url)}" target="_blank" rel="noopener">前往訂位 ↗</a>
           <span class="card-checked">${checked}</span>
         </div>
       </div>`
@@ -519,7 +527,7 @@
     // dropdown
     const select = document.getElementById('restaurant-select')
     select.innerHTML = list.map(r =>
-      `<option value="${r.id}" data-name="${r.name}" data-url="${r.url}" data-people="${r.people}">${r.name}</option>`
+      `<option value="${r.id}" data-name="${esc(r.name)}" data-url="${r.url}" data-people="${r.people}">${r.name}</option>`
     ).join('')
   }
 

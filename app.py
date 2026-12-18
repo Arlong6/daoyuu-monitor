@@ -332,6 +332,30 @@ class SubscribeRequest(BaseModel):
     invite_code: Optional[str] = None
 
 
+class ManageLinkRequest(BaseModel):
+    email: str
+
+
+# 訂閱欄位全部來自未登入的網頁表單：這些值之後會出現在首頁（/api/status）、
+# 以及用站方 Gmail / Telegram bot 發出去的訊息裡，所以一律先驗證
+import re as _re_v
+
+_EMAIL_RE = _re_v.compile(r"^[^@\s<>\"'`]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}$")
+_CHAT_ID_RE = _re_v.compile(r"^-?\d{1,20}$")
+_UNSAFE_NAME_CHARS = set('<>"\'`&\\')
+
+
+def _valid_email(email: str) -> bool:
+    return bool(_EMAIL_RE.match(email or "")) and len(email) <= 254
+
+
+def _clean_custom_name(name: str, restaurant_id: int) -> str:
+    """自訂餐廳名稱：去掉可塞 HTML 的字元、限制長度；空的就用編號"""
+    name = "".join(ch for ch in (name or "") if ch not in _UNSAFE_NAME_CHARS and ch.isprintable())
+    name = " ".join(name.split())[:60]
+    return name or f"餐廳 #{restaurant_id}"
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'templates', 'index.html')
@@ -425,38 +449,73 @@ async def get_status():
     return sorted(result, key=lambda x: x['name'])
 
 
-@app.get("/api/my-subscriptions")
-async def my_subscriptions(email: str):
-    """查詢某 email 的所有訂閱"""
+@app.post("/api/manage-link")
+async def send_manage_link(req: ManageLinkRequest):
+    """把某 email 的訂閱清單與取消連結寄到該信箱。
+
+    舊版 GET /api/my-subscriptions?email= 直接回傳訂閱與取消 token，
+    任何人輸入別人的 email 就能看到並取消對方的訂閱。現在只寄給信箱本人，
+    回應也不透露該 email 有沒有訂閱。
+    """
+    generic = {"message": "如果這個 Email 有訂閱，管理連結已寄到該信箱"}
+    email = (req.email or "").strip()
+    if not _valid_email(email):
+        raise HTTPException(status_code=400, detail="Email 格式不正確")
+
     conn = get_db()
     subs = conn.execute(
-        "SELECT restaurant_name, restaurant_url, people, token, created_at FROM subscriptions WHERE email=? AND active=1",
+        "SELECT restaurant_name, people, token FROM subscriptions WHERE email=? AND active=1",
         (email,)
     ).fetchall()
     conn.close()
-    return [dict(s) for s in subs]
+    if not subs:
+        return generic
+
+    app_url = os.environ.get('APP_URL', 'http://localhost:8000')
+    lines = [f"  • {s['restaurant_name']}（{s['people']} 人）\n    取消：{app_url}/unsubscribe/{s['token']}"
+             for s in subs]
+    send_email(load_config(), email, "訂位雷達：你的訂閱清單",
+               "你目前訂閱的餐廳：\n\n" + "\n".join(lines) + "\n\n如果不是你本人要求，可以忽略這封信。\n")
+    return generic
 
 
 @app.post("/api/subscribe")
 async def subscribe(req: SubscribeRequest):
     config = load_config()
 
+    email = (req.email or "").strip()
+    if not _valid_email(email):
+        raise HTTPException(status_code=400, detail="Email 格式不正確")
+    if not 1 <= req.people <= 20:
+        raise HTTPException(status_code=400, detail="人數需介於 1 到 20")
+    chat_id = (req.telegram_chat_id or "").strip() or None
+    if chat_id is not None and not _CHAT_ID_RE.match(chat_id):
+        raise HTTPException(status_code=400, detail="Telegram chat ID 只能是數字")
+    if req.restaurant_id <= 0:
+        raise HTTPException(status_code=400, detail="餐廳編號不正確")
+
     # 判斷是否為「自訂餐廳」（不在 config.json 名單內）
-    known_ids = {r['restaurant_id'] for r in config.get('eztable', {}).get('restaurants', [])}
-    is_custom = req.restaurant_id not in known_ids
+    known = {r['restaurant_id']: r for r in config.get('eztable', {}).get('restaurants', [])}
+    is_custom = req.restaurant_id not in known
 
     # 自訂餐廳需要邀請碼
     if is_custom:
         required_code = os.environ.get('INVITE_CODE', '')
         if not required_code:
             raise HTTPException(status_code=403, detail="目前不開放新增自訂餐廳")
-        if req.invite_code != required_code:
+        if not secrets.compare_digest(req.invite_code or "", required_code):
             raise HTTPException(status_code=403, detail="邀請碼錯誤")
+        restaurant_name = _clean_custom_name(req.restaurant_name, req.restaurant_id)
+    else:
+        # 名單內的餐廳：名稱與網址以 config.json 為準，不採用表單送來的值
+        restaurant_name = known[req.restaurant_id]['restaurant_name']
+    # 網址一律由編號組出，不讓表單塞 javascript: 或其他網站
+    restaurant_url = f"https://tw.eztable.com/restaurant/{req.restaurant_id}"
 
     conn = get_db()
     existing = conn.execute(
         "SELECT id FROM subscriptions WHERE email=? AND restaurant_id=? AND active=1",
-        (req.email, req.restaurant_id)
+        (email, req.restaurant_id)
     ).fetchone()
 
     if existing:
@@ -467,20 +526,20 @@ async def subscribe(req: SubscribeRequest):
     conn.execute("""
         INSERT INTO subscriptions (email, restaurant_name, restaurant_id, restaurant_url, people, telegram_chat_id, created_at, token)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (req.email, req.restaurant_name, req.restaurant_id, req.restaurant_url,
-          req.people, req.telegram_chat_id, datetime.now().isoformat(), token))
+    """, (email, restaurant_name, req.restaurant_id, restaurant_url,
+          req.people, chat_id, datetime.now().isoformat(), token))
     conn.commit()
     conn.close()
 
     config = load_config()
     app_url = os.environ.get('APP_URL', 'http://localhost:8000')
-    send_email(config, req.email,
-        f"✅ 已訂閱 {req.restaurant_name} 的訂位通知",
+    send_email(config, email,
+        f"✅ 已訂閱 {restaurant_name} 的訂位通知",
         f"""你好！
 
 已成功訂閱以下餐廳的訂位通知：
 
-餐廳: {req.restaurant_name}
+餐廳: {restaurant_name}
 人數: {req.people} 人
 
 有空位時我們會立即通知你。

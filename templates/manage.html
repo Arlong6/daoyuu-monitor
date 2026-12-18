@@ -134,7 +134,7 @@
 
 <main>
   <div class="page-title">管理訂閱</div>
-  <div class="page-sub">輸入 Email 查詢你目前的訂閱，可以一鍵取消</div>
+  <div class="page-sub">輸入 Email，我們會把你目前的訂閱與取消連結寄到該信箱</div>
 
   <div class="search-card">
     <label>你的 Email</label>
@@ -142,7 +142,7 @@
       <input id="email-input" type="email" class="form-control"
         placeholder="your@email.com"
         onkeydown="if(event.key==='Enter') loadSubs()">
-      <button class="search-btn" onclick="loadSubs()">查詢</button>
+      <button class="search-btn" onclick="loadSubs()">寄送連結</button>
     </div>
   </div>
 
@@ -158,74 +158,29 @@
     return `${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()}`
   }
 
+  // 訂閱清單與取消連結只寄到信箱本人，頁面不再顯示（舊版輸入任何人的 Email 都能看到並取消）
   async function loadSubs() {
     const email = document.getElementById('email-input').value.trim()
     if (!email.includes('@')) { alert('請輸入正確的 Email'); return }
 
     const result = document.getElementById('result')
-    result.innerHTML = '<div class="state-msg"><span class="emoji">⏳</span>查詢中…</div>'
+    result.innerHTML = '<div class="state-msg"><span class="emoji">⏳</span>寄送中…</div>'
 
     try {
-      const res = await fetch(`/api/my-subscriptions?email=${encodeURIComponent(email)}`)
-      const subs = await res.json()
-
-      if (!Array.isArray(subs) || subs.length === 0) {
-        result.innerHTML = `
-          <div class="state-msg">
-            <span class="emoji">🔍</span>
-            找不到 <strong>${email}</strong> 的訂閱記錄
-          </div>`
-        return
-      }
-
-      result.innerHTML = `<div class="subs-list">${subs.map((s, i) => `
-        <div class="sub-card" id="sub-${s.token}" style="animation-delay:${i*0.06}s">
-            <div class="sub-body">
-            <div class="sub-name">${s.restaurant_name}</div>
-            <div class="sub-meta">${s.people} 人 · 訂閱於 ${formatDate(s.created_at)}</div>
-            <a class="sub-link" href="${s.restaurant_url}" target="_blank">查看餐廳 ↗</a>
-          </div>
-          <button class="cancel-btn" onclick="cancelSub('${s.token}')">取消訂閱</button>
-        </div>`).join('')}</div>`
-
+      const res = await fetch('/api/manage-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      })
+      const data = await res.json()
+      const msg = document.createElement('div')
+      msg.className = 'state-msg'
+      msg.textContent = res.ok ? data.message : (data.detail || '寄送失敗，請重試')
+      result.replaceChildren(msg)
     } catch {
-      result.innerHTML = '<div class="state-msg"><span class="emoji">⚠️</span>查詢失敗，請重試</div>'
+      result.innerHTML = '<div class="state-msg"><span class="emoji">⚠️</span>寄送失敗，請重試</div>'
     }
   }
-
-  async function cancelSub(token) {
-    if (!confirm('確定要取消此訂閱？')) return
-    const el = document.getElementById(`sub-${token}`)
-    if (!el) return
-
-    el.style.opacity = '0.5'
-    el.style.pointerEvents = 'none'
-
-    try {
-      await fetch(`/unsubscribe/${token}`)
-    } catch {}
-
-    el.style.transition = 'all 0.4s'
-    el.style.opacity = '0'
-    el.style.maxHeight = el.offsetHeight + 'px'
-    requestAnimationFrame(() => {
-      el.style.maxHeight = '0'
-      el.style.padding = '0'
-      el.style.marginBottom = '0'
-    })
-    setTimeout(() => {
-      el.remove()
-      const list = document.querySelector('.subs-list')
-      if (list && !list.children.length) {
-        document.getElementById('result').innerHTML =
-          '<div class="state-msg"><span class="emoji">✅</span>已取消所有訂閱</div>'
-      }
-    }, 420)
-  }
-
-  // 如果 URL 帶 email，自動查詢
-  const pre = new URLSearchParams(location.search).get('email')
-  if (pre) { document.getElementById('email-input').value = pre; loadSubs() }
 </script>
 </body>
 </html>
